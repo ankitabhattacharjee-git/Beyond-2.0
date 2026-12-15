@@ -515,4 +515,4 @@ def build_detailed_pdf(meta, rows):
             </tr>
             <tr>
                 <td class="lbl">Chapter</td><td>{escape(meta['chapter'])}</td>
-                <td class="lbl">Mode</td><td>{escape(meta['mo
+                <td class="lbl">Mode</td><td>{escape(meta['mode'])}</td>
