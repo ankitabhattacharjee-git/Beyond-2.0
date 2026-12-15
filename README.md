@@ -1,6 +1,9 @@
 # 🚀 Beyond 2.0 — All-in-One Customizable AI Learning & Guardian Ecosystem
 
 **SVC Tech AI Buildathon 2026 | Problem Statement 01: AI-Powered Education & Career Intelligence Platform**
+### 🌐 Live Web App
+👉 **[Launch Beyond 2.0 Live App](https://beyond-2-0.onrender.com)** *(Note: Hosted on Render free tier — first load may take ~30–50 seconds if the server is waking up)*
+
 
 Beyond 2.0 is a unified, user-customizable AI learning, assessment, career simulation, and student wellness ecosystem built for competitive and board exam aspirants (JEE, NEET, CSIR NET, UPSC, Class 10/12 Boards) across **20 exams** and **8 Indian languages** (English, Bengali, Hindi, Tamil, Telugu, Marathi, Gujarati, Kannada).
 
