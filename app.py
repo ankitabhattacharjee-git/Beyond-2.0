@@ -15,20 +15,14 @@ from html import escape
 import gradio as gr
 from PIL import Image
 from google import genai
-from google.colab import userdata
 from weasyprint import HTML
 
 # ============================================================
 # 1. GEMINI CONFIGURATION
 # ============================================================
 
-try:
-    API_KEY = userdata.get("GEMINI_API_KEY")
-except Exception:
-    API_KEY = None
+API_KEY = os.environ.get("GEMINI_API_KEY", "YOUR_API_KEY_HERE")
 
-if not API_KEY:
-    API_KEY = "YOUR_API_KEY_HERE"  # Colab Secrets na thakle ekhane API key boshao
 
 client = genai.Client(api_key=API_KEY)
 MODEL_ID = "gemini-3.5-flash-lite"
@@ -1205,4 +1199,9 @@ with gr.Blocks(title="Beyond 2.0 | Customizable AI Learning Ecosystem") as app:
             mind_history = gr.Markdown(value="*Conversation with MindCare will appear here...*", elem_classes="output-box")
             mind_btn.click(mindcare_chat, [mind_input, mood, mind_style, mind_lang, mind_extra, mind_history], [mind_history, mind_input])
 
-app.launch(share=True, debug=True, css=custom_css)
+app.launch(
+    server_name="0.0.0.0",
+    server_port=int(os.environ.get("PORT", 7860)),
+    css=custom_css
+)
+
