@@ -30,7 +30,7 @@ if not API_KEY:
     API_KEY = "YOUR_API_KEY_HERE"
 
 client = genai.Client(api_key=API_KEY)
-MODEL_ID = "gemini-2.5-flash"
+MODEL_ID = "gemini-3.5-flash-lite"
 
 LATEX_CONFIG = [
     {"left": "$$", "right": "$$", "display": True},
