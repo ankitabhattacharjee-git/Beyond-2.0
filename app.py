@@ -133,13 +133,16 @@ def extract_json(text):
     start = cleaned.find("{")
     if start == -1:
         raise ValueError("No JSON object was found in the response.")
-    decoder = json.JSONDecoder()
+    snippet = cleaned[start:]
+    # LaTeX-এর অপ্রত্যাশিত single backslash ঠিক করার জন্য
+    snippet = re.sub(r'(?<!\\)\\(?!["\\/bfnrtu])', r'\\\\', snippet)
+    decoder = json.JSONDecoder(strict=False)
     try:
-        data, _ = decoder.raw_decode(cleaned[start:])
+        data, _ = decoder.raw_decode(snippet)
         return data
     except json.JSONDecodeError as error:
         raise ValueError(f"Invalid or incomplete JSON response: {error}")
-
+        
 def language_rule(language, is_json=False):
     esc = "escape every LaTeX backslash twice (e.g., \\\\frac{a}{b}, \\\\sqrt{x}, \\\\theta)" if is_json else "use standard single backslashes (e.g., \\frac{a}{b}, \\sqrt{x}, \\theta)"
     return (
