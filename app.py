@@ -1,3 +1,4 @@
+
 # ============================================================
 # BEYOND 2.0 - ALL-IN-ONE CUSTOMIZABLE AI LEARNING ECOSYSTEM
 # Full User Customization Across All 7 Modules + Unicode Math PDF
@@ -14,6 +15,7 @@ from html import escape
 import gradio as gr
 from PIL import Image
 from google import genai
+from google.colab import userdata
 from weasyprint import HTML
 
 # ============================================================
@@ -21,13 +23,12 @@ from weasyprint import HTML
 # ============================================================
 
 try:
-    from google.colab import userdata
     API_KEY = userdata.get("GEMINI_API_KEY")
 except Exception:
-    API_KEY = os.getenv("GEMINI_API_KEY")
+    API_KEY = None
 
 if not API_KEY:
-    API_KEY = "YOUR_API_KEY_HERE"
+    API_KEY = "YOUR_API_KEY_HERE"  # Colab Secrets na thakle ekhane API key boshao
 
 client = genai.Client(api_key=API_KEY)
 MODEL_ID = "gemini-3.5-flash-lite"
@@ -108,38 +109,28 @@ def sanitize_question_obj(q):
         q["answer"] = fix_latex_escapes(q["answer"])
     return q
 
-
 def ask_ai(prompt, image=None, max_tokens=3200, json_mode=False):
-    last_error = None
-    for attempt in range(3):
-        try:
-            config = {
-                "temperature": 0.28,
-                "max_output_tokens": max_tokens
-            }
-            if json_mode:
-                config["response_mime_type"] = "application/json"
+    try:
+        config = {
+            "temperature": 0.28,
+            "max_output_tokens": max_tokens
+        }
+        if json_mode:
+            config["response_mime_type"] = "application/json"
 
-            contents = [prompt]
-            if image is not None:
-                contents.append(image)
+        contents = [prompt]
+        if image is not None:
+            contents.append(image)
 
-            response = client.models.generate_content(
-                model=MODEL_ID,
-                contents=contents,
-                config=config
-            )
-            return fix_latex_escapes(response.text or "")
-        except Exception as error:
-            last_error = error
-            err_str = str(error)
-            if ("503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str) and attempt < 2:
-                time.sleep(2 * (attempt + 1))
-                continue
-            raise RuntimeError(f"Gemini API Error: {type(error).__name__}: {error}")
-    raise RuntimeError(f"Gemini API Error: {type(last_error).__name__}: {last_error}")
+        response = client.models.generate_content(
+            model=MODEL_ID,
+            contents=contents,
+            config=config
+        )
+        return fix_latex_escapes(response.text or "")
+    except Exception as error:
+        raise RuntimeError(f"Gemini API Error: {type(error).__name__}: {error}")
 
-            
 def extract_json(text):
     if not text:
         raise ValueError("The AI returned an empty response.")
@@ -526,199 +517,692 @@ def build_detailed_pdf(meta, rows):
             <tr>
                 <td class="lbl">Chapter</td><td>{escape(meta['chapter'])}</td>
                 <td class="lbl">Mode</td><td>{escape(meta['mode'])}</td>
-                        </tr>
+            </tr>
             <tr>
-                <td class="lbl">Score</td><td><b>{escape(str(meta['score']))} / {escape(str(meta['total']))} ({escape(str(meta['accuracy']))}%)</b></td>
-                <td class="lbl">Date</td><td>{escape(meta['date'])}</td>
+                <td class="lbl">Total Score</td><td><strong>{meta['score']:.2f} / {meta['max_score']:.2f}</strong></td>
+                <td class="lbl">Accuracy</td><td><strong>{meta['accuracy']:.1f}%</strong></td>
+            </tr>
+            <tr>
+                <td class="lbl">Breakdown</td><td>Correct: {meta['correct']} | Wrong: {meta['wrong']} | Skipped: {meta['unanswered']}</td>
+                <td class="lbl">Time Taken</td><td>{meta['elapsed']:.1f} mins ({escape(meta['timer_note'])})</td>
             </tr>
         </table>
-        <div class="sec-title">Detailed Question-by-Question Analysis</div>
+        <div class="sec-title">Detailed Question-by-Question Analysis, Answers & Solutions</div>
         {cards_html}
     </body>
     </html>
     """
+
     HTML(string=full_html).write_pdf(path)
     return path
 
+def build_full_report(state):
+    elapsed = (time.time() - state["start_time"]) / 60
+    timer_limit = state["timer_minutes"]
 
-# ==========================================
-# 4. NAVIGATION, SUBMISSION & AI NOTES
-# ==========================================
-def move_question(state, radio_ans, multi_ans, text_ans, step):
-    if not state or not state.get("questions"):
-        return render_question(state)
-    save_current_answer(state, radio_ans, multi_ans, text_ans)
-    total = len(state["questions"])
-    state["index"] = max(0, min(total - 1, state["index"] + step))
-    return render_question(state)
+    score = 0.0
+    maximum_score = 0.0
+    correct_count = 0
+    wrong_count = 0
+    unanswered_count = 0
+    report_md_blocks = []
+    pdf_rows = []
 
-
-def submit_exam(state, radio_ans, multi_ans, text_ans):
-    if not state or not state.get("questions"):
-        return "⚠️ No active test found. Please generate a test first.", None
-    save_current_answer(state, radio_ans, multi_ans, text_ans)
-
-    questions = state["questions"]
-    answers = state["answers"]
-    neg_mark = float(state.get("negative", 0.25))
-    language = state.get("language", "English")
-
-    total_marks = 0.0
-    obtained_marks = 0.0
-    rows = []
-
-    for idx, q in enumerate(questions):
-        u_ans = answers[idx] if idx < len(answers) else ""
+    for idx, q in enumerate(state["questions"]):
+        ans = state["answers"][idx]
         c_ans = q.get("answer", "")
         q_type = q.get("type", "MCQ")
-        max_m = float(q.get("marks", 4 if q_type in ["MCQ", "Single Correct", "Multiple Select", "Numerical"] else 5))
-        total_marks += max_m
+        marks = float(q.get("marks", 1) or 1)
+        maximum_score += marks
 
-        is_empty = (u_ans == "" or u_ans == [] or u_ans is None)
-        if is_empty:
-            status = "Unattempted"
-            awarded = 0.0
-        elif q_type in ["Short Answer", "Long Answer", "Descriptive"]:
-            graded = grade_written(q, str(u_ans), language=language)
-            awarded = float(graded.get("score", 0))
-            status = "Correct" if awarded >= max_m * 0.6 else ("Partial" if awarded > 0 else "Incorrect")
+        if ans == "" or ans == []:
+            unanswered_count += 1
+            status = "⚪ Unanswered"
+            marks_str = f"0 / {marks}"
+            sol_text = q.get("solution", "")
+        elif q_type in ["Short Answer", "Long Answer"]:
+            ev = grade_written(q, ans, state["language"])
+            score += ev["score"]
+            status = "📝 Evaluated"
+            marks_str = f"{ev['score']} / {ev['maximum']}"
+            sol_text = f"Feedback: {ev['feedback']} | Missing: {ev['missing_points']} | Improvement: {ev['improvement']}"
         else:
-            if compare_answer(u_ans, c_ans, q_type):
-                status = "Correct"
-                awarded = max_m
+            if compare_answer(ans, c_ans, q_type):
+                score += marks
+                correct_count += 1
+                status = "✅ Correct"
+                marks_str = f"+{marks} / {marks}"
             else:
-                status = "Incorrect"
-                awarded = -round(max_m * neg_mark, 2)
+                wrong_count += 1
+                score -= state["negative"]
+                status = "❌ Incorrect"
+                marks_str = f"-{state['negative']} / {marks}"
+            sol_text = q.get("solution", "")
 
-        obtained_marks += awarded
-        rows.append({
+        opts_line = ("\n- " + "\n- ".join(q.get("options", []))) if q.get("options") else ""
+        report_md_blocks.append(
+            f"### Q{idx + 1}. {q.get('question', '')}{opts_line}\n\n"
+            f"- **Status:** {status} | **Marks:** **{marks_str}**\n"
+            f"- **Your Answer:** **{ans if ans != '' and ans != [] else 'Not Attempted'}** | **Correct Answer:** **{c_ans}**\n"
+            f"- **Solution:** {sol_text}"
+        )
+
+        pdf_rows.append({
             "num": idx + 1,
             "type": q_type,
             "question": q.get("question", ""),
             "options": q.get("options", []),
-            "user_ans": ", ".join(u_ans) if isinstance(u_ans, list) else (str(u_ans) if not is_empty else "Not Attempted"),
-            "correct_ans": ", ".join(c_ans) if isinstance(c_ans, list) else str(c_ans),
-            "solution": q.get("solution", ""),
-            "status": status,
-            "marks_awarded": f"{awarded:+.2f} / {max_m:.0f}"
+            "user_ans": ans if ans != "" and ans != [] else "Not Attempted",
+            "correct_ans": c_ans,
+            "status": status.replace("✅ ", "").replace("❌ ", "").replace("⚪ ", "").replace("📝 ", ""),
+            "marks_awarded": marks_str,
+            "solution": sol_text
         })
 
-    obtained_marks = round(obtained_marks, 2)
-    accuracy = round(max(0.0, (obtained_marks / total_marks) * 100), 1) if total_marks > 0 else 0.0
+    score = max(0.0, score)
+    total_q = len(state["questions"])
+    accuracy = (correct_count / total_q * 100) if total_q else 0.0
+    timer_note = "Time limit exceeded" if (timer_limit > 0 and elapsed > timer_limit) else "Completed within time"
 
-    meta = {
-        "exam": state.get("exam", "Exam"),
-        "subject": state.get("subject", "Subject"),
-        "chapter": state.get("chapter", "Chapter"),
-        "mode": state.get("mode", "Practice Mode"),
-        "score": obtained_marks,
-        "total": round(total_marks, 2),
+    pdf_path = build_detailed_pdf({
+        "exam": state["exam"],
+        "subject": state["subject"],
+        "chapter": state["chapter"],
+        "mode": state["mode"],
+        "score": score,
+        "max_score": maximum_score,
         "accuracy": accuracy,
-        "date": time.strftime("%d %b %Y, %I:%M %p")
-    }
-    pdf_path = build_detailed_pdf(meta, rows)
+        "correct": correct_count,
+        "wrong": wrong_count,
+        "unanswered": unanswered_count,
+        "elapsed": elapsed,
+        "timer_note": timer_note
+    }, pdf_rows)
+
+    with open(pdf_path, "rb") as f:
+        b64_pdf = base64.b64encode(f.read()).decode("utf-8")
+
+    pdf_filename = os.path.basename(pdf_path)
+    download_banner_html = f"""
+    <div style="background: #dcfce7; border: 2px solid #16a34a; border-radius: 14px; padding: 16px; margin: 10px 0; text-align: center;">
+        <div style="font-size: 16px; font-weight: 800; color: #14532d; margin-bottom: 10px;">
+            ✅ Complete Exam Report PDF Ready (Formatted Math + Bengali/Hindi/English)
+        </div>
+        <a href="data:application/pdf;base64,{b64_pdf}" download="{pdf_filename}"
+           style="display: inline-block; background: #15803d; color: #ffffff !important; font-weight: 800; font-size: 15px; padding: 12px 24px; border-radius: 10px; text-decoration: none;">
+            📥 Download Complete Report PDF Now
+        </a>
+    </div>
+    """
 
     summary_md = (
-        f"## 🎯 Exam Scorecard: {obtained_marks} / {round(total_marks, 2)} ({accuracy}%)\n"
-        f"- **Exam:** {meta['exam']} | **Subject:** {meta['subject']} | **Chapter:** {meta['chapter']}\n"
-        f"- **Questions Attempted:** {sum(1 for a in answers if a not in ['', [], None])} / {len(questions)}\n\n"
-        f"📥 **Download your complete solution & analytics PDF report below!**"
+        f"## 🏆 Final Exam Scorecard — {state['exam']} ({state['subject']})\n\n"
+        f"| Metric | Details |\n| :--- | :--- |\n"
+        f"| **Chapter / Topic** | {state['chapter']} ({state['mode']}) |\n"
+        f"| **Total Score** | **{score:.2f} / {maximum_score:.2f}** |\n"
+        f"| **Accuracy** | **{accuracy:.1f}%** |\n"
+        f"| **Breakdown** | ✅ Correct: **{correct_count}** | ❌ Wrong: **{wrong_count}** | ⚪ Unanswered: **{unanswered_count}** |\n"
+        f"| **Time Taken** | {elapsed:.1f} mins ({timer_note}) |\n\n---\n\n"
+        + "\n\n---\n\n".join(report_md_blocks)
     )
-    return summary_md, pdf_path
 
+    return summary_md, download_banner_html, gr.update(value=pdf_path, visible=True)
 
-def generate_study_notes(exam, subject, chapter, style, language, extra_pref):
-    if not subject or not chapter:
-        return "⚠️ Please enter both **Subject** and **Chapter / Topic**."
-    prompt = (
-        f"Create comprehensive, structured {style} study notes for {exam} preparation.\n"
-        f"Subject: {subject}\nChapter: {chapter}\n"
-        f"{language_rule(language, is_json=False)}\n"
-        f"{custom_pref_block(extra_pref)}"
-    )
-    return ask_ai(prompt, max_tokens=3200, json_mode=False)
+def answer_next(state, radio_answer, multi_answer, text_answer):
+    if not state or not state.get("questions"):
+        return "No active test.", gr.update(), gr.update(), gr.update(), state, "", "", "", gr.update(visible=False)
 
+    answer = save_current_answer(state, radio_answer, multi_answer, text_answer)
+    question = state["questions"][state["index"]]
+    q_type = question.get("type", "MCQ")
 
-# ==========================================
-# 5. GRADIO USER INTERFACE
-# ==========================================
-with gr.Blocks(title="BEYOND 2.0 — AI Student Support Ecosystem", theme=gr.themes.Soft()) as demo:
-    gr.Markdown("# 🚀 BEYOND 2.0 — AI-Powered Student Support Ecosystem")
-    gr.Markdown("Customizable All-India Test Series • Interactive Question Navigator • Detailed PDF Scorecard • AI Study Notes")
+    if state["mode"] == "Practice Mode":
+        if q_type in ["Short Answer", "Long Answer"]:
+            ev = grade_written(question, answer, state["language"])
+            feedback_text = (
+                f"### 📝 AI Evaluation ({ev['score']} / {ev['maximum']})\n\n"
+                f"**Feedback:** {ev['feedback']}\n\n"
+                f"**Missing Points:** {ev['missing_points']}\n\n"
+                f"**Improvement:** {ev['improvement']}"
+            )
+        else:
+            correct = compare_answer(answer, question.get("answer"), q_type)
+            status = "✅ Correct!" if correct else "❌ Incorrect."
+            feedback_text = (
+                f"### {status}\n\n"
+                f"**Correct Answer:** {question.get('answer')}\n\n"
+                f"**Step-by-Step Solution:**\n{question.get('solution')}"
+            )
+    else:
+        feedback_text = "💾 Answer saved."
+
+    if state["index"] >= len(state["questions"]) - 1:
+        summary_md, dl_html, pdf_upd = build_full_report(state)
+        return (
+            "🎉 **Test Completed!** Click the green **Download Complete Report PDF Now** button below.",
+            gr.update(), gr.update(), gr.update(), state, feedback_text, summary_md, dl_html, pdf_upd
+        )
+
+    state["index"] += 1
+    display, radio, multi, textbox, updated_state = render_question(state)
+    return display, radio, multi, textbox, updated_state, feedback_text, "", "", gr.update(visible=False)
+
+def finish_exam(state, radio_answer, multi_answer, text_answer):
+    if not state or not state.get("questions"):
+        return "No active test.", "", gr.update(visible=False)
+    save_current_answer(state, radio_answer, multi_answer, text_answer)
+    return build_full_report(state)
+
+# ============================================================
+# 4. FULLY CUSTOMIZABLE MODULES (TABS 2 TO 7)
+# ============================================================
+
+def generate_notes(exam_type, subject, chapter, note_style, include_sections, depth_level, language, extra_pref):
+    sections_str = ", ".join(include_sections) if include_sections else "Core Concepts, Formulas, Solved Problems"
+    prompt = f"""
+You are Beyond 2.0 Master Faculty & Custom Notes Architect.
+Create customized study material tailored strictly to the student's choices:
+- Exam: {exam_type} | Subject: {subject} | Chapter: {chapter}
+- Requested Style: {note_style}
+- Depth Level: {depth_level}
+- Sections to Include: {sections_str}
+{custom_pref_block(extra_pref)}
+Follow the student's chosen style and sections strictly (for example, if they asked ONLY for practice problems with solutions, provide rich original solved problems; if they asked for full detailed theory + derivations, explain thoroughly; if one-page revision sheet, keep it ultra-crisp).
+
+{language_rule(language, is_json=False)}
+"""
+    return ask_ai(prompt, max_tokens=3200)
+
+def solve_doubt(doubt_text, image, help_mode, language, extra_pref):
+    prompt = f"""
+You are Beyond 2.0 Socratic Faculty & Mistake Vision Scanner.
+- Selected Mode: {help_mode}
+- Student Query: {doubt_text if doubt_text else "Analyze my uploaded image/notes/solution."}
+{custom_pref_block(extra_pref)}
+Instructions:
+- If an image is uploaded: Inspect carefully, pinpoint exact conceptual or calculation errors (if any), and fulfill the selected mode ({help_mode}) + any custom requests.
+- Show clear step-by-step reasoning and equations.
+
+{language_rule(language, is_json=False)}
+"""
+    return ask_ai(prompt, image=image, max_tokens=2600)
+
+def analyze_screentime(study_hrs, social_hrs, gaming_hrs, daily_goal_hrs, parent_phone, screenshot, extra_pref):
+    prompt = f"""
+You are Beyond 2.0 Digital Discipline & Parent Guardian AI.
+Daily Screen Usage: Study={study_hrs}h (Target Goal={daily_goal_hrs}h), Social Media={social_hrs}h, Gaming={gaming_hrs}h.
+{custom_pref_block(extra_pref)}
+Provide:
+1. 📊 **Focus & Discipline Index (0–100%)** vs. Target Goal
+2. 🎯 **Personalized 24-Hour Routine & Course Correction**
+3. 📩 **Official Parent Alert Summary (English & Bengali)**
+"""
+    report = ask_ai(prompt, image=screenshot, max_tokens=1800)
+    clean_phone = "".join(filter(str.isdigit, str(parent_phone)))
+    if len(clean_phone) == 10:
+        clean_phone = "91" + clean_phone
+    waste = round(float(social_hrs or 0) + float(gaming_hrs or 0), 1)
+    msg = f"🚨 Beyond 2.0 Parent Alert: Study Time: {study_hrs}h / Goal: {daily_goal_hrs}h | Distraction Time: {waste}h. Check full discipline report in Beyond 2.0."
+    wa_url = f"https://wa.me/{clean_phone}?text={urllib.parse.quote(msg)}" if clean_phone else "https://wa.me/"
+    wa_html = f"""
+    <div style="background: #dcfce7; border-left: 5px solid #16a34a; padding: 14px; border-radius: 12px; color: #14532d; font-weight: 700;">
+        📲 Parent Guardian Ready: <a href="{wa_url}" target="_blank" style="color: #15803d; font-weight: 800; text-decoration: underline;">Send Instant WhatsApp Report to Parent →</a>
+    </div>
+    """
+    return report, wa_html
+
+def career_simulator(current_class, interests, marks_info, target_goal, horizon, language, extra_pref):
+    prompt = f"""
+You are Beyond 2.0 Career Time-Machine & Academic Counselor.
+Stage: {current_class} | Target: {target_goal} | Simulation Horizon: {horizon}
+Interests & Skills: {interests} | Current Stats: {marks_info}
+{custom_pref_block(extra_pref)}
+Provide:
+1. 🧭 **Personalized Stream & Career Roadmap**
+2. ⏳ **Dual Timeline Simulation ({horizon}):** Current Pace vs. Beyond 2.0 Accelerated Strategy
+3. 🗓️ **Actionable Weekly Milestone Plan**
+{language_rule(language, is_json=False)}
+"""
+    return ask_ai(prompt, max_tokens=2200)
+
+def resume_and_interview(target_role, resume_text, focus_area, language, extra_pref):
+    prompt = f"""
+You are Beyond 2.0 Career & Interview Mentor.
+Target Role / Program: {target_role} | Focus Mode: {focus_area}
+Candidate Profile: {resume_text}
+{custom_pref_block(extra_pref)}
+Provide a comprehensive, tailored response covering {focus_area} and all custom requests from the user.
+{language_rule(language, is_json=False)}
+"""
+    return ask_ai(prompt, max_tokens=2200)
+
+def mindcare_chat(user_message, mood_level, support_style, language, extra_pref, chat_log):
+    if not user_message.strip():
+        return chat_log, ""
+    clean_prev = "" if "Conversation with MindCare" in chat_log else chat_log[-1200:]
+    prompt = f"""
+You are MindCare inside Beyond 2.0 — a warm, empathetic AI student wellness companion.
+Student Mood: {mood_level} | Preferred Support Style: {support_style} | Language: {language}
+Recent Chat: {clean_prev}
+{custom_pref_block(extra_pref)}
+Respond warmly in {language}, matching the requested support style ({support_style}) and any extra preferences.
+Student: {user_message}
+"""
+    reply = ask_ai(prompt, max_tokens=1200)
+    updated = clean_prev + f"**🧑 You ({mood_level}):** {user_message}\n\n**💚 MindCare AI:** {reply}\n\n---\n\n"
+    return updated, ""
+
+# ============================================================
+# 5. BRIGHT-BLUE SELECTION HIGHLIGHT + CRISP WHITE UI CSS
+# ============================================================
+
+custom_css = """
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap');
+
+:root, .dark, body, .gradio-container {
+    --body-background-fill: #eef2ff !important;
+    --background-fill-primary: #ffffff !important;
+    --background-fill-secondary: #f8fafc !important;
+    --block-background-fill: #ffffff !important;
+    --block-border-color: #94a3b8 !important;
+    --block-label-background-fill: #e2e8f0 !important;
+    --block-label-text-color: #090d16 !important;
+    --block-title-text-color: #090d16 !important;
+    --body-text-color: #090d16 !important;
+    --input-background-fill: #ffffff !important;
+    --input-border-color: #64748b !important;
+    --checkbox-background-color: #ffffff !important;
+    --checkbox-background-color-selected: #1d4ed8 !important;
+    --checkbox-border-color: #475569 !important;
+    --checkbox-border-color-selected: #1d4ed8 !important;
+    --checkbox-label-background-fill: #f8fafc !important;
+    --checkbox-label-background-fill-selected: #1d4ed8 !important;
+    --checkbox-label-text-color: #090d16 !important;
+    --checkbo
+x-label-text-color-selected: #ffffff !important;
+    color-scheme: light !important;
+    font-family: 'Plus Jakarta Sans', sans-serif !important;
+    background: #eef2ff !important;
+    color: #090d16 !important;
+}
+
+.gradio-container .block,
+.gradio-container .form,
+.gradio-container .wrap,
+.gradio-container input,
+.gradio-container textarea,
+.gradio-container select,
+.gradio-container fieldset {
+    background-color: #ffffff !important;
+    color: #090d16 !important;
+    border-color: #94a3b8 !important;
+}
+
+.gradio-container label:not(:has(input:checked)) {
+    background-color: #f8fafc !important;
+    color: #090d16 !important;
+    border: 1.5px solid #94a3b8 !important;
+    border-radius: 10px !important;
+    transition: all 0.2s ease !important;
+}
+
+.gradio-container label:has(input:checked),
+.gradio-container label.selected,
+.gradio-container [aria-checked="true"] {
+    background: linear-gradient(135deg, #1d4ed8, #2563eb) !important;
+    border: 2px solid #1e3a8a !important;
+    color: #ffffff !important;
+    box-shadow: 0 4px 12px rgba(29, 78, 216, 0.35) !important;
+}
+
+.gradio-container label:has(input:checked) span,
+.gradio-container label.selected span,
+.gradio-container [aria-checked="true"] span {
+    color: #ffffff !important;
+    font-weight: 800 !important;
+}
+
+.gradio-container span,
+.gradio-container p,
+.gradio-container li,
+.gradio-container h1,
+.gradio-container h2,
+.gradio-container h3,
+.gradio-container h4,
+.gradio-container td,
+.gradio-container th {
+    color: #090d16 !important;
+}
+
+.gradio-container code,
+.gradio-container pre {
+    background-color: #e0e7ff !important;
+    color: #1e3a8a !important;
+    padding: 2px 7px !important;
+    border-radius: 6px !important;
+    font-weight: 700 !important;
+}
+
+.gradio-container input[type="radio"],
+.gradio-container input[type="checkbox"] {
+    accent-color: #ffffff !important;
+    width: 18px !important;
+    height: 18px !important;
+}
+
+.hero-banner {
+    background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 55%, #065f46 100%) !important;
+    padding: 24px 22px !important;
+    border-radius: 18px !important;
+    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.2) !important;
+    margin-bottom: 16px !important;
+}
+
+.hero-banner .hero-badge {
+    display: inline-block;
+    background: rgba(16, 185, 129, 0.25) !important;
+    border: 1px solid #34d399 !important;
+    color: #a7f3d0 !important;
+    font-size: 12px !important;
+    font-weight: 800 !important;
+    padding: 4px 12px !important;
+    border-radius: 999px !important;
+    margin-bottom: 8px !important;
+}
+
+.hero-banner .hero-title {
+    font-size: 28px !important;
+    font-weight: 800 !important;
+    margin: 0 0 6px 0 !important;
+    color: #ffffff !important;
+}
+
+.hero-banner .hero-sub {
+    font-size: 14px !important;
+    color: #e2e8f0 !important;
+    margin: 0 0 14px 0 !important;
+}
+
+.hero-banner .stats-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.hero-banner .stat-pill {
+    background: rgba(255, 255, 255, 0.16) !important;
+    padding: 6px 12px !important;
+    border-radius: 10px !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    color: #ffffff !important;
+    border: 1px solid rgba(255, 255, 255, 0.25) !important;
+}
+
+.tab-nav {
+    background: #ffffff !important;
+    padding: 8px !important;
+    border-radius: 14px !important;
+    border: 1px solid #94a3b8 !important;
+    margin-bottom: 12px !important;
+}
+
+.tab-nav button {
+    border-radius: 10px !important;
+    font-weight: 700 !important;
+    font-size: 13px !important;
+    color: #090d16 !important;
+    background: #f1f5f9 !important;
+    margin: 2px !important;
+}
+
+.tab-nav button.selected {
+    background: #1e3a8a !important;
+    color: #ffffff !important;
+}
+
+button.primary {
+    background: linear-gradient(135deg, #1e3a8a 0%, #059669 100%) !important;
+    border: none !important;
+    color: #ffffff !important;
+    font-weight: 800 !important;
+    border-radius: 12px !important;
+    padding: 12px 20px !important;
+}
+
+.output-box {
+    background-color: #ffffff !important;
+    color: #090d16 !important;
+    border: 1.5px solid #94a3b8 !important;
+    border-left: 6px solid #1e3a8a !important;
+    border-radius: 14px !important;
+    padding: 18px !important;
+    margin-top: 12px !important;
+}
+"""
+
+with gr.Blocks(title="Beyond 2.0 | Customizable AI Learning Ecosystem") as app:
+    gr.HTML("""
+    <div class="hero-banner">
+        <div class="hero-badge">⚡ 100% USER-CUSTOMIZABLE AI LEARNING & GUARDIAN ECOSYSTEM</div>
+        <h1 class="hero-title">Beyond 2.0</h1>
+        <p class="hero-sub">Custom Test Series • Flexible Notes & Problem Vault • Mistake Vision Scanner • Parent Guardian • Career Time-Machine • MindCare</p>
+        <div class="stats-row">
+            <div class="stat-pill">🎛️ Custom Controls in Every Feature</div>
+            <div class="stat-pill">🎯 20 Exams & 8 Languages</div>
+            <div class="stat-pill">📄 Formatted Math & Bengali PDF Scorecard</div>
+            <div class="stat-pill">🛡️ Parent Screen-Time Alert</div>
+        </div>
+    </div>
+    """)
+
+    exam_state = gr.State(None)
 
     with gr.Tabs():
-        with gr.Tab("📝 Customizable Test Series"):
+        # TAB 1: Interactive Exam & Practice Arena
+        with gr.Tab("📝 24/7 Interactive Test Series"):
+            gr.Markdown("### 🎯 Customize Your Live Mock Test or Practice Session")
             with gr.Row():
-                e_exam = gr.Dropdown(["JEE Mains", "JEE Advanced", "NEET", "WBCHSE Class 11", "Class 12 Board", "Custom Exam"], value="JEE Mains", label="Target Exam")
-                e_sub = gr.Textbox(label="Subject", placeholder="e.g., Physics")
-                e_chap = gr.Textbox(label="Chapter / Topic", placeholder="e.g., Rotational Motion")
+                exam_in = gr.Dropdown(EXAMS, value="JEE Main", label="Target Exam")
+                sub_in = gr.Textbox(label="Subject", value="Physics", placeholder="e.g., Physics, Chemistry, Maths")
+                chap_in = gr.Textbox(label="Chapter / Topic", value="Thermodynamics", placeholder="e.g., Electrostatics")
             with gr.Row():
-                e_mode = gr.Radio(["Practice Mode", "Strict Exam Mode"], value="Practice Mode", label="Exam Mode")
-                e_count = gr.Slider(1, 20, value=5, step=1, label="Number of Questions")
-                e_diff = gr.Dropdown(["Easy", "Moderate", "Hard", "Mixed (Exam Level)"], value="Mixed (Exam Level)", label="Difficulty")
+                mode_in = gr.Radio(["Practice Mode", "Exam Mode"], value="Practice Mode", label="Session Mode")
+                diff_in = gr.Radio(["Easy", "Moderate", "Hard (Rank Booster)"], value="Moderate", label="Difficulty")
+                lang_in = gr.Dropdown(LANGUAGES, value="English", label="Language")
             with gr.Row():
-                e_types = gr.CheckboxGroup(["MCQ", "Multiple Select", "Numerical", "Short Answer"], value=["MCQ"], label="Question Types")
-                e_lang = gr.Dropdown(["English", "Bengali", "Hindi"], value="English", label="Language")
-                e_timer = gr.Number(value=15, label="Timer (Minutes)")
-                e_neg = gr.Number(value=0.25, label="Negative Marking Fraction")
-            e_pref = gr.Textbox(label="Custom Instructions (Optional)", placeholder="e.g., Focus on conceptual traps and PYQ patterns")
-            e_btn = gr.Button("🚀 Generate Custom Test", variant="primary")
-
-            quiz_state = gr.State({})
-            q_display = gr.Markdown("Configure your test settings above and click **Generate Custom Test**.")
-            radio_ans = gr.Radio(choices=[], label="Select Single Option (MCQ)", visible=False)
-            multi_ans = gr.CheckboxGroup(choices=[], label="Select Multiple Options", visible=False)
-            text_ans = gr.Textbox(label="Enter Numerical / Written Answer", visible=False)
-
-            with gr.Row():
-                prev_btn = gr.Button("⬅️ Previous")
-                next_btn = gr.Button("Next ➡️")
-                sub_btn = gr.Button("✅ Submit Test & Generate PDF", variant="primary")
-
-            res_md = gr.Markdown()
-            pdf_file = gr.File(label="📄 Official Examination Report (PDF)")
-
-            e_btn.click(
-                generate_exam,
-                inputs=[e_exam, e_sub, e_chap, e_mode, e_count, e_types, e_diff, e_lang, e_timer, e_neg, e_pref],
-                outputs=[q_display, radio_ans, multi_ans, text_ans, quiz_state]
+                cnt_choice = gr.Dropdown(["5", "10", "15", "20", "Custom"], value="5", label="Number of Questions")
+                cust_cnt = gr.Number(value=5, label="Custom Count (Max 25)", precision=0)
+                timer_in = gr.Number(value=15, label="Timer (Minutes, 0 = No Limit)", precision=0)
+                neg_in = gr.Number(value=1.0, label="Negative Marking per Wrong MCQ")
+            qtypes_in = gr.CheckboxGroup(
+                ["MCQ", "Multiple Select", "Numerical", "Short Answer", "Long Answer"],
+                value=["MCQ"],
+                label="Question Formats"
             )
-            prev_btn.click(
-                lambda st, r, m, t: move_question(st, r, m, t, -1),
-                inputs=[quiz_state, radio_ans, multi_ans, text_ans],
-                outputs=[q_display, radio_ans, multi_ans, text_ans, quiz_state]
+            test_extra_in = gr.Textbox(
+                lines=2,
+                label="✨ Extra Custom Instructions (Optional)",
+                placeholder="e.g., Focus more on Carnot engine & graph-based questions, or include tricky assertion-reason style..."
+            )
+            gen_btn = gr.Button("🚀 Generate & Start Custom Test", variant="primary")
+
+            q_display = gr.Markdown(
+                "Configure your test above and click **Generate & Start Custom Test**.",
+                latex_delimiters=LATEX_CONFIG,
+                elem_classes="output-box"
+            )
+            radio_ans = gr.Radio(choices=[], label="Choose Your Option", visible=False)
+            multi_ans = gr.CheckboxGroup(choices=[], label="Choose All Correct Options", visible=False)
+            text_ans = gr.Textbox(lines=3, label="Enter Numerical or Written Answer", visible=False)
+            with gr.Row():
+                next_btn = gr.Button("Check Answer & Next ➡️", variant="primary")
+                submit_btn = gr.Button("🏁 Submit Test & Generate PDF Scorecard")
+
+            feedback_out = gr.Markdown(latex_delimiters=LATEX_CONFIG, elem_classes="output-box")
+            pdf_download_banner = gr.HTML()
+            pdf_file_out = gr.File(label="📥 Backup PDF File", visible=False)
+            final_report_out = gr.Markdown(latex_delimiters=LATEX_CONFIG, elem_classes="output-box")
+
+            gen_btn.click(
+                generate_exam,
+                [exam_in, sub_in, chap_in, mode_in, cnt_choice, cust_cnt, qtypes_in, diff_in, lang_in, timer_in, neg_in, test_extra_in],
+                [q_display, radio_ans, multi_ans, text_ans, exam_state, feedback_out, final_report_out, pdf_download_banner, pdf_file_out]
             )
             next_btn.click(
-                lambda st, r, m, t: move_question(st, r, m, t, 1),
-                inputs=[quiz_state, radio_ans, multi_ans, text_ans],
-                outputs=[q_display, radio_ans, multi_ans, text_ans, quiz_state]
+                answer_next,
+                [exam_state, radio_ans, multi_ans, text_ans],
+                [q_display, radio_ans, multi_ans, text_ans, exam_state, feedback_out, final_report_out, pdf_download_banner, pdf_file_out]
             )
-            sub_btn.click(
-                submit_exam,
-                inputs=[quiz_state, radio_ans, multi_ans, text_ans],
-                outputs=[res_md, pdf_file]
+            submit_btn.click(
+                finish_exam,
+                [exam_state, radio_ans, multi_ans, text_ans],
+                [final_report_out, pdf_download_banner, pdf_file_out]
             )
 
-        with gr.Tab("📚 AI Study Notes"):
+        # TAB 2: Customizable Notes & Problem Vault
+        with gr.Tab("📚 Custom Notes & Problem Vault"):
+            gr.Markdown("### ⚡ Build Notes Your Way — Cheat Sheet, Full Theory, or Only Practice Problems!")
             with gr.Row():
-                n_exam = gr.Dropdown(["JEE Mains", "JEE Advanced", "NEET", "WBCHSE Class 11", "Class 12 Board"], value="JEE Mains", label="Target Exam")
-                n_sub = gr.Textbox(label="Subject", placeholder="e.g., Chemistry")
-                n_chap = gr.Textbox(label="Chapter / Topic", placeholder="e.g., Chemical Equilibrium")
+                n_exam = gr.Dropdown(EXAMS, value="JEE Main", label="Target Exam")
+                n_sub = gr.Textbox(label="Subject", placeholder="e.g., Physics, Physical Chemistry, Mathematics")
+                n_chap = gr.Textbox(label="Chapter / Topic", placeholder="e.g., Rotational Motion, Thermodynamics")
+                n_lang = gr.Dropdown(LANGUAGES, value="English", label="Language")
             with gr.Row():
-                n_style = gr.Radio(["Concise Revision", "Deep Conceptual", "Formula & Shortcut Sheet"], value="Concise Revision", label="Note Style")
-                n_lang = gr.Dropdown(["English", "Bengali", "Hindi"], value="English", label="Language")
-            n_pref = gr.Textbox(label="Custom Focus (Optional)", placeholder="e.g., Include exceptions and solved examples")
-            n_btn = gr.Button("✨ Generate Study Notes", variant="primary")
-            n_out = gr.Markdown()
-
-            n_btn.click(
-                generate_study_notes,
-                inputs=[n_exam, n_sub, n_chap, n_style, n_lang, n_pref],
-                outputs=n_out
+                n_style = gr.Radio(
+                    [
+                        "Only Practice Problems + Step-by-Step Solutions",
+                        "Full Detailed Notes + Derivations + Examples",
+                        "One-Page Quick Revision & Formula Sheet",
+                        "Custom (Follow My Extra Instructions)"
+                    ],
+                    value="Full Detailed Notes + Derivations + Examples",
+                    label="Choose Your Notes Format"
+                )
+                n_depth = gr.Radio(
+                    ["Crisp & Short", "Standard Exam Level", "Deep & Exhaustive"],
+                    value="Standard Exam Level",
+                    label="Detail Level"
+                )
+            n_sections = gr.CheckboxGroup(
+                [
+                    "Core Concepts & Theory",
+                    "Step-by-Step Derivations",
+                    "Formula Vault",
+                    "Solved Numericals & Problems",
+                    "Shortcut Tricks & Exam Traps",
+                    "Practice Exercise (Unsolved + Answer Key)"
+                ],
+                value=["Core Concepts & Theory", "Formula Vault", "Solved Numericals & Problems"],
+                label="Select What You Want Included"
+            )
+            n_extra = gr.Textbox(
+                lines=2,
+                label="✨ Extra Custom Request (Tell AI Exactly What Else You Want)",
+                placeholder="e.g., Give me 10 hard numerical problems only, or explain with real-life analogies, or add memory mnemonics..."
+            )
+            notes_btn = gr.Button("✨ Generate My Custom Study Material", variant="primary")
+            notes_out = gr.Markdown(latex_delimiters=LATEX_CONFIG, elem_classes="output-box")
+            notes_btn.click(
+                generate_notes,
+                [n_exam, n_sub, n_chap, n_style, n_sections, n_depth, n_lang, n_extra],
+                notes_out
             )
 
-if __name__ == "__main__":
-    demo.launch(
-        server_name="0.0.0.0",
-        server_port=int(os.environ.get("PORT", 7860))
-    )
+        # TAB 3: Mistake Vision & Doubt Solver
+        with gr.Tab("🔍 Mistake Vision Scanner"):
+            gr.Markdown("### 🧠 Upload Photo or Type Any Doubt — Choose How You Want It Solved")
+            doubt_img = gr.Image(type="pil", label="Upload Notebook / Question / Code Photo (Optional)")
+            with gr.Row():
+                doubt_mode = gr.Radio(
+                    [
+                        "Find My Mistake + Fix Step-by-Step",
+                        "Full Detailed Solution",
+                        "Shortcut / Trick Method Only",
+                        "Hint Mode (Guide Me Without Spoiling Answer)"
+                    ],
+                    value="Find My Mistake + Fix Step-by-Step",
+                    label="Solution Style"
+                )
+                doubt_lang = gr.Dropdown(LANGUAGES, value="English", label="Language")
+            doubt_txt = gr.Textbox(lines=3, label="Describe Your Question or Doubt", placeholder="e.g., Check line 3 of my derivation or solve this integration...")
+            doubt_extra = gr.Textbox(lines=2, label="✨ Extra Custom Instructions (Optional)", placeholder="e.g., Give 2 similar practice problems at the end, or explain using graphical method...")
+            doubt_btn = gr.Button("🔬 Solve & Analyze My Doubt", variant="primary")
+            doubt_out = gr.Markdown(latex_delimiters=LATEX_CONFIG, elem_classes="output-box")
+            doubt_btn.click(solve_doubt, [doubt_txt, doubt_img, doubt_mode, doubt_lang, doubt_extra], doubt_out)
+
+        # TAB 4: Screen-Time & Parent Guardian
+        with gr.Tab("🛡️ Screen-Time & Parent Alert"):
+            gr.Markdown("### 📱 Customizable Digital Discipline Tracker & Parent WhatsApp Report")
+            with gr.Row():
+                study_h = gr.Number(value=4.0, label="Actual Study Time (Hrs)")
+                goal_h = gr.Number(value=6.0, label="Daily Study Target Goal (Hrs)")
+                social_h = gr.Number(value=2.0, label="Social Media / Reels (Hrs)")
+                gaming_h = gr.Number(value=1.0, label="Gaming / Entertainment (Hrs)")
+            with gr.Row():
+                parent_num = gr.Textbox(label="Parent's WhatsApp Number", placeholder="e.g., 919876543210")
+                screen_img = gr.Image(type="pil", label="Upload Digital Wellbeing Screenshot (Optional)")
+            screen_extra = gr.Textbox(lines=2, label="✨ Extra Custom Instructions (Optional)", placeholder="e.g., Make a Pomodoro schedule for tomorrow morning 6 AM to 10 PM...")
+            screen_btn = gr.Button("📊 Analyze Screen Balance & Alert Parent", variant="primary")
+            wa_link_out = gr.HTML()
+            screen_out = gr.Markdown(elem_classes="output-box")
+            screen_btn.click(analyze_screentime, [study_h, social_h, gaming_h, goal_h, parent_num, screen_img, screen_extra], [screen_out, wa_link_out])
+
+        # TAB 5: Career Time-Machine
+        with gr.Tab("⏳ Career Time-Machine"):
+            gr.Markdown("### 🧭 Customize Your Future Career & Exam Simulation")
+            with gr.Row():
+                curr_cls = gr.Textbox(label="Current Class / Stage", placeholder="e.g., Class 11 Science, B.Sc, M.Sc")
+                goal = gr.Textbox(label="Target Career / Exam", placeholder="e.g., IIT CSE, CSIR NET JRF, Doctor, NDA")
+                horizon = gr.Dropdown(["3 Months", "6 Months", "1 Year", "2 Years", "5 Years"], value="1 Year", label="Simulation Timeline")
+                c_lang = gr.Dropdown(LANGUAGES, value="English", label="Language")
+            interests = gr.Textbox(label="Subjects & Skills You Enjoy", placeholder="e.g., Physics, C Programming, Research")
+            marks = gr.Textbox(label="Current Strengths, Weaknesses & Daily Study Hours", placeholder="e.g., Strong in Physics, weak in Organic Chemistry, 5 hrs/day")
+            career_extra = gr.Textbox(lines=2, label="✨ Extra Custom Request (Optional)", placeholder="e.g., Compare Backup Options like IISER/NISER vs Engineering, or include book list...")
+            career_btn = gr.Button("🔮 Simulate My Custom Future Timeline", variant="primary")
+            career_out = gr.Markdown(elem_classes="output-box")
+            career_btn.click(career_simulator, [curr_cls, interests, marks, goal, horizon, c_lang, career_extra], career_out)
+
+        # TAB 6: Resume & Mock Interview
+        with gr.Tab("💼 Resume & Interview Prep"):
+            gr.Markdown("### 🏆 Customizable ATS Resume Scorer & Mock Interview Coach")
+            with gr.Row():
+                role_in = gr.Textbox(label="Target Role / Scholarship / Program", placeholder="e.g., Software Engineering Intern, Research Fellowship")
+                res_focus = gr.Radio(
+                    [
+                        "Full ATS Audit + Rewrite + 5 Interview Q&A",
+                        "Resume Rewrite & Bullet Upgrades Only",
+                        "10 Tough Mock Interview Questions + Answers Only"
+                    ],
+                    value="Full ATS Audit + Rewrite + 5 Interview Q&A",
+                    label="Choose Output Mode"
+                )
+                res_lang = gr.Dropdown(LANGUAGES, value="English", label="Language")
+            resume_in = gr.Textbox(lines=4, label="Paste Resume Summary, Skills & Projects", placeholder="e.g., Class 11 Science student skilled in C, Python, built Beyond 2.0...")
+            res_extra = gr.Textbox(lines=2, label="✨ Extra Custom Request (Optional)", placeholder="e.g., Tailor for a summer research internship or write a cold email to a professor...")
+            res_btn = gr.Button("🎯 Run Custom Career & Interview Prep", variant="primary")
+            res_out = gr.Markdown(elem_classes="output-box")
+            res_btn.click(resume_and_interview, [role_in, resume_in, res_focus, res_lang, res_extra], res_out)
+
+        # TAB 7: MindCare Wellness
+        with gr.Tab("💚 MindCare Wellness"):
+            gr.Markdown("### 🌿 Personalized Mental Wellness, Focus & Stress Support")
+            with gr.Row():
+                mood = gr.Radio(["😊 Calm & Focused", "😰 Exam Stress", "😴 Burnout / Tired", "😔 Overthinking"], value="😰 Exam Stress", label="Current Mood")
+                mind_style = gr.Radio(
+                    [
+                        "Gentle Empathy + 2-Min Calm Exercise",
+                        "Practical Action Plan to Restart Studying",
+                        "Motivational Pep Talk"
+                    ],
+                    value="Gentle Empathy + 2-Min Calm Exercise",
+                    label="How Should MindCare Help?"
+                )
+                mind_lang = gr.Dropdown(LANGUAGES, value="English", label="Language")
+            mind_input = gr.Textbox(lines=2, label="Share What's On Your Mind", placeholder="e.g., Exam-er tension-e porashonay mon bosche na...")
+            mind_extra = gr.Textbox(lines=2, label="✨ Extra Custom Request (Optional)", placeholder="e.g., Give me a 25-minute Pomodoro focus reset routine...")
+            mind_btn = gr.Button("💚 Talk to MindCare AI", variant="primary")
+            mind_history = gr.Markdown(value="*Conversation with MindCare will appear here...*", elem_classes="output-box")
+            mind_btn.click(mindcare_chat, [mind_input, mood, mind_style, mind_lang, mind_extra, mind_history], [mind_history, mind_input])
+
+app.launch(share=True, debug=True, css=custom_css)
