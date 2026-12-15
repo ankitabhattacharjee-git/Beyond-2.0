@@ -516,7 +516,7 @@ def build_detailed_pdf(meta, rows):
             <tr>
                 <td class="lbl">Chapter</td><td>{escape(meta['chapter'])}</td>
                 <td class="lbl">Mode</td><td>{escape(meta['mode'])}</td>
-            </tr>
+                        </tr>
             <tr>
                 <td class="lbl">Score</td><td><b>{escape(str(meta['score']))} / {escape(str(meta['total']))} ({escape(str(meta['accuracy']))}%)</b></td>
                 <td class="lbl">Date</td><td>{escape(meta['date'])}</td>
@@ -532,45 +532,183 @@ def build_detailed_pdf(meta, rows):
 
 
 # ==========================================
-# GRADIO INTERFACE
+# 4. NAVIGATION, SUBMISSION & AI NOTES
+# ==========================================
+def move_question(state, radio_ans, multi_ans, text_ans, step):
+    if not state or not state.get("questions"):
+        return render_question(state)
+    save_current_answer(state, radio_ans, multi_ans, text_ans)
+    total = len(state["questions"])
+    state["index"] = max(0, min(total - 1, state["index"] + step))
+    return render_question(state)
+
+
+def submit_exam(state, radio_ans, multi_ans, text_ans):
+    if not state or not state.get("questions"):
+        return "⚠️ No active test found. Please generate a test first.", None
+    save_current_answer(state, radio_ans, multi_ans, text_ans)
+
+    questions = state["questions"]
+    answers = state["answers"]
+    neg_mark = float(state.get("negative", 0.25))
+    language = state.get("language", "English")
+
+    total_marks = 0.0
+    obtained_marks = 0.0
+    rows = []
+
+    for idx, q in enumerate(questions):
+        u_ans = answers[idx] if idx < len(answers) else ""
+        c_ans = q.get("answer", "")
+        q_type = q.get("type", "MCQ")
+        max_m = float(q.get("marks", 4 if q_type in ["MCQ", "Single Correct", "Multiple Select", "Numerical"] else 5))
+        total_marks += max_m
+
+        is_empty = (u_ans == "" or u_ans == [] or u_ans is None)
+        if is_empty:
+            status = "Unattempted"
+            awarded = 0.0
+        elif q_type in ["Short Answer", "Long Answer", "Descriptive"]:
+            graded = grade_written(q, str(u_ans), language=language)
+            awarded = float(graded.get("score", 0))
+            status = "Correct" if awarded >= max_m * 0.6 else ("Partial" if awarded > 0 else "Incorrect")
+        else:
+            if compare_answer(u_ans, c_ans, q_type):
+                status = "Correct"
+                awarded = max_m
+            else:
+                status = "Incorrect"
+                awarded = -round(max_m * neg_mark, 2)
+
+        obtained_marks += awarded
+        rows.append({
+            "num": idx + 1,
+            "type": q_type,
+            "question": q.get("question", ""),
+            "options": q.get("options", []),
+            "user_ans": ", ".join(u_ans) if isinstance(u_ans, list) else (str(u_ans) if not is_empty else "Not Attempted"),
+            "correct_ans": ", ".join(c_ans) if isinstance(c_ans, list) else str(c_ans),
+            "solution": q.get("solution", ""),
+            "status": status,
+            "marks_awarded": f"{awarded:+.2f} / {max_m:.0f}"
+        })
+
+    obtained_marks = round(obtained_marks, 2)
+    accuracy = round(max(0.0, (obtained_marks / total_marks) * 100), 1) if total_marks > 0 else 0.0
+
+    meta = {
+        "exam": state.get("exam", "Exam"),
+        "subject": state.get("subject", "Subject"),
+        "chapter": state.get("chapter", "Chapter"),
+        "mode": state.get("mode", "Practice Mode"),
+        "score": obtained_marks,
+        "total": round(total_marks, 2),
+        "accuracy": accuracy,
+        "date": time.strftime("%d %b %Y, %I:%M %p")
+    }
+    pdf_path = build_detailed_pdf(meta, rows)
+
+    summary_md = (
+        f"## 🎯 Exam Scorecard: {obtained_marks} / {round(total_marks, 2)} ({accuracy}%)\n"
+        f"- **Exam:** {meta['exam']} | **Subject:** {meta['subject']} | **Chapter:** {meta['chapter']}\n"
+        f"- **Questions Attempted:** {sum(1 for a in answers if a not in ['', [], None])} / {len(questions)}\n\n"
+        f"📥 **Download your complete solution & analytics PDF report below!**"
+    )
+    return summary_md, pdf_path
+
+
+def generate_study_notes(exam, subject, chapter, style, language, extra_pref):
+    if not subject or not chapter:
+        return "⚠️ Please enter both **Subject** and **Chapter / Topic**."
+    prompt = (
+        f"Create comprehensive, structured {style} study notes for {exam} preparation.\n"
+        f"Subject: {subject}\nChapter: {chapter}\n"
+        f"{language_rule(language, is_json=False)}\n"
+        f"{custom_pref_block(extra_pref)}"
+    )
+    return ask_ai(prompt, max_tokens=3200, json_mode=False)
+
+
+# ==========================================
+# 5. GRADIO USER INTERFACE
 # ==========================================
 with gr.Blocks(title="BEYOND 2.0 — AI Student Support Ecosystem", theme=gr.themes.Soft()) as demo:
     gr.Markdown("# 🚀 BEYOND 2.0 — AI-Powered Student Support Ecosystem")
-    gr.Markdown("Personalized Study Notes • Interactive Exam Simulator • Detailed PDF Scorecard")
+    gr.Markdown("Customizable All-India Test Series • Interactive Question Navigator • Detailed PDF Scorecard • AI Study Notes")
 
     with gr.Tabs():
+        with gr.Tab("📝 Customizable Test Series"):
+            with gr.Row():
+                e_exam = gr.Dropdown(["JEE Mains", "JEE Advanced", "NEET", "WBCHSE Class 11", "Class 12 Board", "Custom Exam"], value="JEE Mains", label="Target Exam")
+                e_sub = gr.Textbox(label="Subject", placeholder="e.g., Physics")
+                e_chap = gr.Textbox(label="Chapter / Topic", placeholder="e.g., Rotational Motion")
+            with gr.Row():
+                e_mode = gr.Radio(["Practice Mode", "Strict Exam Mode"], value="Practice Mode", label="Exam Mode")
+                e_count = gr.Slider(1, 20, value=5, step=1, label="Number of Questions")
+                e_diff = gr.Dropdown(["Easy", "Moderate", "Hard", "Mixed (Exam Level)"], value="Mixed (Exam Level)", label="Difficulty")
+            with gr.Row():
+                e_types = gr.CheckboxGroup(["MCQ", "Multiple Select", "Numerical", "Short Answer"], value=["MCQ"], label="Question Types")
+                e_lang = gr.Dropdown(["English", "Bengali", "Hindi"], value="English", label="Language")
+                e_timer = gr.Number(value=15, label="Timer (Minutes)")
+                e_neg = gr.Number(value=0.25, label="Negative Marking Fraction")
+            e_pref = gr.Textbox(label="Custom Instructions (Optional)", placeholder="e.g., Focus on conceptual traps and PYQ patterns")
+            e_btn = gr.Button("🚀 Generate Custom Test", variant="primary")
+
+            quiz_state = gr.State({})
+            q_display = gr.Markdown("Configure your test settings above and click **Generate Custom Test**.")
+            radio_ans = gr.Radio(choices=[], label="Select Single Option (MCQ)", visible=False)
+            multi_ans = gr.CheckboxGroup(choices=[], label="Select Multiple Options", visible=False)
+            text_ans = gr.Textbox(label="Enter Numerical / Written Answer", visible=False)
+
+            with gr.Row():
+                prev_btn = gr.Button("⬅️ Previous")
+                next_btn = gr.Button("Next ➡️")
+                sub_btn = gr.Button("✅ Submit Test & Generate PDF", variant="primary")
+
+            res_md = gr.Markdown()
+            pdf_file = gr.File(label="📄 Official Examination Report (PDF)")
+
+            e_btn.click(
+                generate_exam,
+                inputs=[e_exam, e_sub, e_chap, e_mode, e_count, e_types, e_diff, e_lang, e_timer, e_neg, e_pref],
+                outputs=[q_display, radio_ans, multi_ans, text_ans, quiz_state]
+            )
+            prev_btn.click(
+                lambda st, r, m, t: move_question(st, r, m, t, -1),
+                inputs=[quiz_state, radio_ans, multi_ans, text_ans],
+                outputs=[q_display, radio_ans, multi_ans, text_ans, quiz_state]
+            )
+            next_btn.click(
+                lambda st, r, m, t: move_question(st, r, m, t, 1),
+                inputs=[quiz_state, radio_ans, multi_ans, text_ans],
+                outputs=[q_display, radio_ans, multi_ans, text_ans, quiz_state]
+            )
+            sub_btn.click(
+                submit_exam,
+                inputs=[quiz_state, radio_ans, multi_ans, text_ans],
+                outputs=[res_md, pdf_file]
+            )
+
         with gr.Tab("📚 AI Study Notes"):
             with gr.Row():
-                n_exam = gr.Dropdown(["JEE Mains", "JEE Advanced", "NEET", "WBCHSE Class 11", "WBCHSE Class 12", "CBSE"], value="JEE Mains", label="Target Exam")
-                n_sub = gr.Textbox(label="Subject", placeholder="e.g., Physics")
-                n_chap = gr.Textbox(label="Chapter / Topic", placeholder="e.g., Rotational Motion")
-            n_style = gr.Radio(["Concise Revision", "Deep Conceptual", "Formula & Shortcut Sheet"], value="Concise Revision", label="Note Style")
-            n_btn = gr.Button("Generate Notes", variant="primary")
+                n_exam = gr.Dropdown(["JEE Mains", "JEE Advanced", "NEET", "WBCHSE Class 11", "Class 12 Board"], value="JEE Mains", label="Target Exam")
+                n_sub = gr.Textbox(label="Subject", placeholder="e.g., Chemistry")
+                n_chap = gr.Textbox(label="Chapter / Topic", placeholder="e.g., Chemical Equilibrium")
+            with gr.Row():
+                n_style = gr.Radio(["Concise Revision", "Deep Conceptual", "Formula & Shortcut Sheet"], value="Concise Revision", label="Note Style")
+                n_lang = gr.Dropdown(["English", "Bengali", "Hindi"], value="English", label="Language")
+            n_pref = gr.Textbox(label="Custom Focus (Optional)", placeholder="e.g., Include exceptions and solved examples")
+            n_btn = gr.Button("✨ Generate Study Notes", variant="primary")
             n_out = gr.Markdown()
-            n_btn.click(generate_notes, inputs=[n_exam, n_sub, n_chap, n_style], outputs=n_out)
 
-        with gr.Tab("📝 AI Exam & Scorecard"):
-            with gr.Row():
-                e_exam = gr.Dropdown(["JEE Mains", "JEE Advanced", "NEET", "WBCHSE Class 11", "CBSE"], value="JEE Mains", label="Exam")
-                e_sub = gr.Textbox(label="Subject", placeholder="e.g., Chemistry")
-                e_chap = gr.Textbox(label="Chapter", placeholder="e.g., Thermodynamics")
-            with gr.Row():
-                e_mode = gr.Radio(["Practice Mode", "Strict Exam Mode"], value="Practice Mode", label="Mode")
-                e_count = gr.Slider(3, 15, value=5, step=1, label="Number of Questions")
-            e_btn = gr.Button("Generate Test", variant="primary")
-            quiz_state = gr.State([])
-            q_display = gr.Markdown()
-            ans_input = gr.Textbox(label="Your Answers (comma-separated, e.g., A, B, C, D, A)")
-            sub_btn = gr.Button("Submit & Generate PDF Report", variant="secondary")
-            res_md = gr.Markdown()
-            pdf_file = gr.File(label="Download Official PDF Report")
-
-            e_btn.click(generate_exam, inputs=[e_exam, e_sub, e_chap, e_mode, e_count], outputs=[quiz_state, q_display])
-            sub_btn.click(evaluate_exam, inputs=[quiz_state, ans_input, e_exam, e_sub, e_chap, e_mode], outputs=[res_md, pdf_file])
+            n_btn.click(
+                generate_study_notes,
+                inputs=[n_exam, n_sub, n_chap, n_style, n_lang, n_pref],
+                outputs=n_out
+            )
 
 if __name__ == "__main__":
     demo.launch(
         server_name="0.0.0.0",
         server_port=int(os.environ.get("PORT", 7860))
     )
-    
