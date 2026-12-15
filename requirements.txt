@@ -1,0 +1,5 @@
+google-genai
+gradio
+weasyprint
+pillow
+python-dotenv
