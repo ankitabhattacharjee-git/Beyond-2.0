@@ -14,7 +14,6 @@ from html import escape
 import gradio as gr
 from PIL import Image
 from google import genai
-from google.colab import userdata
 from weasyprint import HTML
 
 # ============================================================
@@ -22,12 +21,13 @@ from weasyprint import HTML
 # ============================================================
 
 try:
+    from google.colab import userdata
     API_KEY = userdata.get("GEMINI_API_KEY")
 except Exception:
-    API_KEY = None
+    API_KEY = os.getenv("GEMINI_API_KEY")
 
 if not API_KEY:
-    API_KEY = "YOUR_API_KEY_HERE"  # Colab Secrets na thakle ekhane API key boshao
+    API_KEY = "YOUR_API_KEY_HERE"
 
 client = genai.Client(api_key=API_KEY)
 MODEL_ID = "gemini-3.5-flash-lite"
