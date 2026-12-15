@@ -108,28 +108,38 @@ def sanitize_question_obj(q):
         q["answer"] = fix_latex_escapes(q["answer"])
     return q
 
+
 def ask_ai(prompt, image=None, max_tokens=3200, json_mode=False):
-    try:
-        config = {
-            "temperature": 0.28,
-            "max_output_tokens": max_tokens
-        }
-        if json_mode:
-            config["response_mime_type"] = "application/json"
+    last_error = None
+    for attempt in range(3):
+        try:
+            config = {
+                "temperature": 0.28,
+                "max_output_tokens": max_tokens
+            }
+            if json_mode:
+                config["response_mime_type"] = "application/json"
 
-        contents = [prompt]
-        if image is not None:
-            contents.append(image)
+            contents = [prompt]
+            if image is not None:
+                contents.append(image)
 
-        response = client.models.generate_content(
-            model=MODEL_ID,
-            contents=contents,
-            config=config
-        )
-        return fix_latex_escapes(response.text or "")
-    except Exception as error:
-        raise RuntimeError(f"Gemini API Error: {type(error).__name__}: {error}")
+            response = client.models.generate_content(
+                model=MODEL_ID,
+                contents=contents,
+                config=config
+            )
+            return fix_latex_escapes(response.text or "")
+        except Exception as error:
+            last_error = error
+            err_str = str(error)
+            if ("503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str) and attempt < 2:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Gemini API Error: {type(error).__name__}: {error}")
+    raise RuntimeError(f"Gemini API Error: {type(last_error).__name__}: {last_error}")
 
+            
 def extract_json(text):
     if not text:
         raise ValueError("The AI returned an empty response.")
