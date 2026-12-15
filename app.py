@@ -516,3 +516,61 @@ def build_detailed_pdf(meta, rows):
             <tr>
                 <td class="lbl">Chapter</td><td>{escape(meta['chapter'])}</td>
                 <td class="lbl">Mode</td><td>{escape(meta['mode'])}</td>
+            </tr>
+            <tr>
+                <td class="lbl">Score</td><td><b>{escape(str(meta['score']))} / {escape(str(meta['total']))} ({escape(str(meta['accuracy']))}%)</b></td>
+                <td class="lbl">Date</td><td>{escape(meta['date'])}</td>
+            </tr>
+        </table>
+        <div class="sec-title">Detailed Question-by-Question Analysis</div>
+        {cards_html}
+    </body>
+    </html>
+    """
+    HTML(string=full_html).write_pdf(path)
+    return path
+
+
+# ==========================================
+# GRADIO INTERFACE
+# ==========================================
+with gr.Blocks(title="BEYOND 2.0 — AI Student Support Ecosystem", theme=gr.themes.Soft()) as demo:
+    gr.Markdown("# 🚀 BEYOND 2.0 — AI-Powered Student Support Ecosystem")
+    gr.Markdown("Personalized Study Notes • Interactive Exam Simulator • Detailed PDF Scorecard")
+
+    with gr.Tabs():
+        with gr.Tab("📚 AI Study Notes"):
+            with gr.Row():
+                n_exam = gr.Dropdown(["JEE Mains", "JEE Advanced", "NEET", "WBCHSE Class 11", "WBCHSE Class 12", "CBSE"], value="JEE Mains", label="Target Exam")
+                n_sub = gr.Textbox(label="Subject", placeholder="e.g., Physics")
+                n_chap = gr.Textbox(label="Chapter / Topic", placeholder="e.g., Rotational Motion")
+            n_style = gr.Radio(["Concise Revision", "Deep Conceptual", "Formula & Shortcut Sheet"], value="Concise Revision", label="Note Style")
+            n_btn = gr.Button("Generate Notes", variant="primary")
+            n_out = gr.Markdown()
+            n_btn.click(generate_notes, inputs=[n_exam, n_sub, n_chap, n_style], outputs=n_out)
+
+        with gr.Tab("📝 AI Exam & Scorecard"):
+            with gr.Row():
+                e_exam = gr.Dropdown(["JEE Mains", "JEE Advanced", "NEET", "WBCHSE Class 11", "CBSE"], value="JEE Mains", label="Exam")
+                e_sub = gr.Textbox(label="Subject", placeholder="e.g., Chemistry")
+                e_chap = gr.Textbox(label="Chapter", placeholder="e.g., Thermodynamics")
+            with gr.Row():
+                e_mode = gr.Radio(["Practice Mode", "Strict Exam Mode"], value="Practice Mode", label="Mode")
+                e_count = gr.Slider(3, 15, value=5, step=1, label="Number of Questions")
+            e_btn = gr.Button("Generate Test", variant="primary")
+            quiz_state = gr.State([])
+            q_display = gr.Markdown()
+            ans_input = gr.Textbox(label="Your Answers (comma-separated, e.g., A, B, C, D, A)")
+            sub_btn = gr.Button("Submit & Generate PDF Report", variant="secondary")
+            res_md = gr.Markdown()
+            pdf_file = gr.File(label="Download Official PDF Report")
+
+            e_btn.click(generate_exam, inputs=[e_exam, e_sub, e_chap, e_mode, e_count], outputs=[quiz_state, q_display])
+            sub_btn.click(evaluate_exam, inputs=[quiz_state, ans_input, e_exam, e_sub, e_chap, e_mode], outputs=[res_md, pdf_file])
+
+if __name__ == "__main__":
+    demo.launch(
+        server_name="0.0.0.0",
+        server_port=int(os.environ.get("PORT", 7860))
+    )
+    
