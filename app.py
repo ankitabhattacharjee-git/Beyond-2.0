@@ -979,8 +979,8 @@ button.primary {
 """
 
 with gr.Blocks(title="Beyond 2.0 | Customizable AI Learning Ecosystem") as app:
-     gr.Image("logo.png", show_label=False, interactive=False, width=140, height=140, container=False)
-     gr.HTML("""
+    gr.Image("logo.png", show_label=False, interactive=False, width=140, height=140, container=False)
+    gr.HTML("""
     <div class="hero-banner">
         <div class="hero-badge">⚡ 100% USER-CUSTOMIZABLE AI LEARNING & GUARDIAN ECOSYSTEM</div>
         <h1 class="hero-title">Beyond 2.0</h1>
